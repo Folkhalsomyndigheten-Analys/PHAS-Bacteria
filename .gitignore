@@ -1,0 +1,16 @@
+# nextflow stuff
+.nextflow/
+.nextflow.log*
+work/
+test/*
+temp/*
+results/*
+
+# large local databases (move to S3 / shared DB store)
+databases/
+
+# editor configs
+.vscode/
+trace.txt
+*html
+

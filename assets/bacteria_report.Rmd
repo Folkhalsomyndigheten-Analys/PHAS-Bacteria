@@ -1,0 +1,946 @@
+---
+title: ""
+pagetitle: "PHAS-Bacteria report"
+output:
+  html_document:
+    mode: selfcontained
+    self_contained: true
+    css: "./styles.css"
+
+params:
+  results_json: ""
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, fig.width=10)
+
+library(tidyverse)
+library(shiny)
+
+# datatable settings and functions
+dt_class <- "compact hover"
+options(
+  DT.options = list(
+    dom = 't', # only show search box and table
+    pageLength = -1
+  )
+)
+dt_table <- function(df, escape = TRUE, centered=FALSE) {
+  opts <- list(
+      columnDefs = list(
+        list(
+          orderable=FALSE, 
+          targets=0:(ncol(df)-1)
+        )
+      )
+    )
+  
+  if (centered){
+    opts <- list(
+      columnDefs = list(
+        list(
+          orderable=FALSE, 
+          className = 'dt-center', 
+          targets = '_all'
+        )
+      )
+    )
+  }
+  DT::datatable(
+    df, 
+    class = dt_class, 
+    rownames = FALSE,
+    escape = escape,
+    options = opts
+  )
+}
+
+
+
+# infotext function
+infotext <- function(big_text, small_text) {
+  tags$div(
+    class = 'infotext',
+    tags$span(big_text, style = "font-size: 2em;"), 
+    small_text
+  )
+}
+add_space <- function(text, before = 2, after = 0) {
+  spaces_b <- paste(rep("&#160;", before), collapse = "")
+  spaces_a <- paste(rep("&#160;", after), collapse = "")
+  paste0(spaces_b, text, spaces_a)
+}
+```
+
+```{r}
+# read data
+results_json <- jsonlite::fromJSON(params$results_json, simplifyVector = T)
+```
+
+<hr>
+```{r header}
+tags$div(
+  HTML(paste(
+    "<h1 style='margin-top: 1em; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-weight: bold;", results_json$sample_name), 
+    tags$span(style="font-size: 0.55em;", "NGS bacteria typing results"), 
+    "</h1>"
+  ))
+)
+```
+
+<div class="overviewtable">
+```{r overview_table}
+quast_data <- results_json$results$quast$data
+busco_data <- results_json$results$busco$data
+bakta_data <- results_json$results$bakta$data
+mlst_data <- results_json$results$mlst$data
+
+if(is.null(quast_data[["Reference avg. coverage depth"]])) {
+  coverage <- paste0(
+    quast_data[["Avg. coverage depth"]], "X / NA"
+  )
+} else {
+  coverage  <- paste0(
+    quast_data[["Avg. coverage depth"]], "X / ", 
+    quast_data[["Reference avg. coverage depth"]], "X"
+  )
+}
+overview_df <- tibble::tribble(
+  ~x, ~y,
+  "Analysis date:", 
+  ifelse(length(bakta_data) > 0,
+    as.character(as.Date(bakta_data$run$start)),
+    as.character(Sys.Date())
+  ), 
+  "Pipeline version:", results_json$pipeline_version,
+  "Species:", results_json$target, 
+  "Assembly size:", 
+  ifelse(length(bakta_data) > 0,
+    sitools::f2si(signif(bakta_data$size, 4), "bp"),
+    "Bakta analysis failed"
+  ),
+  "N50:", ifelse(
+    !is.null(quast_data$N50), 
+    as.character(quast_data$N50), 
+    "Quast analysis failed"
+    ),
+  "Assembly/reference coverage:", coverage,  
+  "Sequence type (ST):", 
+  ifelse(length(mlst_data$sequence_type) > 0 && 
+         (mlst_data$sequence_type != "-"),
+    as.character(mlst_data$sequence_type),
+    "ST not determined"
+  )
+
+)
+knitr::kable(overview_df, format = "html", col.names = NULL)
+```
+</div>
+
+### {.tabset}
+#### Assembly QC
+```{r}
+tags$div(
+  class = "ncol3", 
+  tags$div(
+    class = "c1", 
+    infotext(quast_data["# contigs"], "contigs")
+  ), 
+  tags$div(
+    class = "c2", 
+    infotext(quast_data["Total length"], "bp")
+  ), 
+  tags$div(
+    class = "c3", 
+    infotext(paste0(quast_data["GC (%)"], "%"), "GC content")
+  )
+)
+```
+
+##### Contig number & length depending on size {.tabset .tabset-pills}
+
+###### `r shiny::icon("chart-bar")`
+```{r contig_plot, fig.height=4}
+
+quast_contigs <- tibble(
+  feature = colnames(quast_data), 
+  value = quast_data[1, ] %>% as.character()
+)  %>% 
+  filter(grepl("# contigs |Total length ", feature)) %>% 
+  mutate(
+    type = case_when(
+      grepl("Total length", feature) ~ "Total length", 
+      grepl("# contigs", feature) ~ "# contigs"
+    ), 
+    contig_size = case_when(
+      grepl(" 0 ", feature) ~ "&ge; 0 bp", 
+      grepl(" 1000 ", feature) ~ "&ge; 1 000 bp", 
+      grepl(" 5000 ", feature) ~ "&ge; 5 000 bp", 
+      grepl(" 10000 ", feature) ~ "&ge; 10 000 bp", 
+      grepl(" 25000 ", feature) ~ "&ge; 25 000 bp", 
+      grepl(" 50000 ", feature) ~ "&ge; 50 000 bp"
+    ), 
+    contig_size_kbp = case_when(
+      grepl(" 0 ", feature) ~ 0, 
+      grepl(" 1000 ", feature) ~ 1, 
+      grepl(" 5000 ", feature) ~ 5, 
+      grepl(" 10000 ", feature) ~ 10, 
+      grepl(" 25000 ", feature) ~ 25, 
+      grepl(" 50000 ", feature) ~ 50
+    )
+  ) %>% 
+  select(value, type, contig_size, contig_size_kbp)
+
+ann_text <- quast_contigs %>%
+  filter(contig_size_kbp == 50)
+
+ggplot(
+  quast_contigs, 
+  aes(x = contig_size_kbp, y = as.numeric(value))
+) + 
+  geom_line(color = "darkgray", size = 1) + 
+  geom_point(color = "darkgray", size = 2) +
+  geom_text(
+    data = ann_text, 
+    aes(label = c("Number contigs", "Total length [bp]")), 
+    hjust = -0.1, color = "darkgray", size = 5
+  ) +
+  facet_grid(type~., scales = "free_y") +
+  scale_x_continuous(
+    breaks = c(0, 1, 5, 10, 25, 50), 
+    labels = c("0", paste(c(1, 5, 10, 25, 50), "kbp")), 
+    expand = expansion(mult = c(0, 0.25), add = c(1, 0)), 
+    position = "top"
+  ) +
+  scale_y_continuous(
+    expand = c(0.1, 0.1), 
+    labels = sitools::f2si
+  ) +
+  labs(
+    x = "Contig size (\u2265)", 
+    y = NULL
+  ) +
+  theme(
+    text = element_text(size = 16, color = "#969696"),
+    panel.background = element_blank(), 
+    panel.grid.major.x = element_line(color = "lightgray", linetype = "dashed", size = 0.5),
+    axis.line.y = element_line(color = "lightgray"),
+    axis.text = element_text(color = "#969696"),
+    axis.text.x = element_text(hjust = 0),
+    axis.title.x = element_text(hjust = 0.016, size = 13),
+    axis.ticks = element_line(color = "#969696"),
+    axis.ticks.x = element_blank(),
+    strip.background = element_blank(), 
+    strip.text = element_blank()
+  )
+```
+
+###### `r shiny::icon("table")` {.active}
+```{r contig_table, results="asis"}
+quast_contigs_wide <- quast_contigs %>% 
+  pivot_wider(id_cols = contig_size, names_from = type)
+quast_contigs_wide$`# contigs` <- as.numeric(quast_contigs_wide$`# contigs`)
+quast_contigs_wide$`Total length` <- as.numeric(quast_contigs_wide$`Total length`)
+
+dt_table(quast_contigs_wide, escape = FALSE) %>% 
+  DT::formatStyle(
+    c("# contigs"),
+    background = DT::styleColorBar(c(0, max(quast_contigs_wide$`# contigs`)), 'lightgray', angle = -90),
+    backgroundSize = '98% 88%',
+    backgroundRepeat = 'no-repeat',
+    backgroundPosition = 'left',
+    textAlign = "left"
+  ) %>%
+  DT::formatStyle(
+    c("Total length"),
+    background = DT::styleColorBar(c(0, max(quast_contigs_wide$`Total length`)), 'lightgray', angle = -90),
+    backgroundSize = '98% 88%',
+    backgroundRepeat = 'no-repeat',
+    backgroundPosition = 'left',
+    textAlign = "left"
+  )
+```
+
+##### {.tabset .stoptab}
+<p>Analysis performed with QUAST.</p>
+
+##### Benchmarking universal single-copy orthologs {.tabset .tabset-pills}
+```{r}
+
+
+my_colors <- list(
+  darkbrown = "#a6611a",
+  brown = "#dfc27d", 
+  white = "#f5f5f5", 
+  green = "#80cdc1",
+  darkgreen = "#018571"
+)
+
+busco_msg_1 <- paste0(
+  "The lineage dataset is: ",
+  busco_data$name ,
+  "(Creation date: ",
+   busco_data$creation_date, 
+   ", number of genomes: ",
+   busco_data$number_of_species,
+   ", number of BUSCOs:",
+   busco_data$number_of_buscos,
+   ")"
+   )
+
+  busco_msg_2 <- paste0(
+    "BUSCO was run in mode: ",
+    busco_data$parameters$mode
+  )
+tags$div(
+  tags$p(busco_msg_1),
+  tags$p(busco_msg_2)
+)
+```
+
+###### `r shiny::icon("chart-bar")`
+```{r busco_preplot, fig.height=2}
+#busco_results <- as.data.frame(busco_data, check.names = F)
+#busco_results$parameters <- NULL
+#busco_results$versions <- NULL
+
+busco_df <- data.frame(
+  code=c("S", "D", "F", "M"),
+  percentage_n=c(
+    as.numeric(busco_data["Single copy percentage"]), 
+    as.numeric(busco_data["Multi copy percentage"]),
+    as.numeric(busco_data["Fragmented percentage"]), 
+    as.numeric(busco_data["Missing percentage"])
+    )
+)
+busco_df$code <- factor(busco_df$code, levels = c("M", "F", "D", "S"))
+```
+
+```{r busco_plot, fig.height=2}
+plot_busco <- ggplot(
+  busco_df,
+  aes(x = percentage_n/100, y = results_json$sample_name, fill = code)
+) +
+  geom_bar(stat = "identity") +
+  labs(
+    y = NULL, x = NULL
+  ) +
+  scale_fill_manual(
+    breaks = c("S", "D", "F", "M"), 
+    labels = c("Complete, single", "Complete, duplicated", "Fragmented", "Missing"), 
+    values = unname(unlist(my_colors))[c(5:4, 2:1)]
+  ) +
+  scale_x_continuous(
+    labels = scales::percent,
+    expand = expansion(mult = c(0, 0.1)), 
+    position = "top"
+  ) +
+  scale_y_discrete(
+    expand = c(0,0)
+  ) +
+  theme(
+    text = element_text(size = 16, color = "#969696"),
+    panel.background = element_blank(),
+    axis.line.y = element_line(color = "lightgray"),
+    axis.text = element_text(color = "#969696"),
+    axis.text.x = element_text(hjust = 0),
+    axis.text.y = element_blank(),
+    axis.ticks = element_line(color = "#969696"),
+    axis.ticks.y = element_blank()
+  ) +
+  theme(
+    legend.position = "top", 
+    legend.justification='left', 
+    legend.title = element_blank()
+  )
+plot_busco
+```
+
+###### `r shiny::icon("table")`
+```{r busco_table}
+dt_table(busco_df)
+```
+
+##### {.tabset .stoptab}
+<p>Analysis performed with BUSCO.</p>
+
+#### Species in sample
+```{r}
+if(is_empty(results_json$target)) {
+  species <- infotext("No species", "determined for assembly")
+} else {
+  species <- infotext(results_json$target, "determined species for assembly")
+}
+species
+```
+
+```{r, results='asis', fig.width=5}
+if(length(results_json$results$referenceseeker$data) > 0) {
+  
+  refseek_best <- results_json$results$referenceseeker$data[1, ]
+  t <- tribble(
+    ~" ", ~"  ", 
+    "Best reference genome:",  refseek_best$`#ID`,
+    "Mash distance:", as.character(refseek_best$`Mash Distance`), 
+    "ANI:", as.character(refseek_best$ANI), 
+    "Conserved DNA:", as.character(refseek_best$`Con. DNA`)
+  )
+  t %>%
+    knitr::kable(
+      escape = FALSE, 
+      #caption = paste("Best result:"), 
+      col.names = NULL
+    ) %>% 
+    kableExtra::kable_styling(
+      full_width = FALSE, 
+      position = "left"
+    )
+}
+```
+
+```{r, results='asis', fig.width=5}
+if(length(results_json$results$referenceseeker$data) > 0) {
+  rows_to_show <- min(5, nrow(results_json$results$referenceseeker$data) )
+  dtx <- results_json$results$referenceseeker$data[1:rows_to_show, ]
+
+  dt_table(dtx) 
+}
+```
+
+<p>Analysis performed with ReferenceSeeker.</p>
+
+##### Sequence types (ST) detected for `r results_json$target`
+```{r}
+
+if(length(mlst_data) > 0) {
+  dtx <- data.frame(sequence_type=mlst_data$sequence_type)
+  
+  if(length(mlst_data$alleles) > 0 && !is.null(mlst_data$alleles)) {
+
+    for( allele in sort(names(mlst_data$alleles))) {
+        dtx[[allele]] <- mlst_data$alleles[[allele]]
+    }
+  }
+  dt_table(dtx)
+} else if(length(mlst_data) == 0) {
+  tribble(
+    ~isolate, ~st, ~new_st, ~contamination
+  ) %>% 
+    dt_table()
+} else {
+    HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "MLST analysis failed"), 
+    "</h2>"
+  ))
+}
+```
+
+<p>Analysis performed with MLST.</p>
+
+##### Read-based MLST (RECAST)
+```{r recast_section}
+# jsonlite may simplify recast$data to a 1-row data.frame; then [[1]] is the first *column*
+# (atomic), not the first record — use row 1 as a named list instead.
+recast_first_record <- function(rd) {
+  if (is.null(rd)) {
+    return(NULL)
+  }
+  if (is.data.frame(rd)) {
+    if (nrow(rd) < 1L) {
+      return(NULL)
+    }
+    return(as.list(rd[1L, , drop = TRUE]))
+  }
+  if (is.list(rd) && length(rd) > 0L) {
+    first <- rd[[1L]]
+    if (is.list(first) && length(first) > 0L) {
+      return(first)
+    }
+  }
+  NULL
+}
+
+# Tool JSON is nested under results$recast$data by results2json:
+#   { recast: { data: [summary] }, recast_alleles: { data: [per-locus] } }
+recast_data <- results_json$results$recast$data
+recast_summary <- NULL
+if (!is.null(recast_data) && is.list(recast_data) && !is.null(recast_data$recast)) {
+  rd <- recast_data$recast$data
+  if (!is.null(rd) && NROW(rd) > 0L) {
+    recast_summary <- recast_first_record(rd)
+  }
+}
+recast_meta_keys <- c(
+  "sample", "schema", "st", "match_type", "qc",
+  "min_coverage", "mean_coverage", "close_sts", "candidate_sts"
+)
+recast_has_summary <- !is.null(recast_summary) && is.recursive(recast_summary)
+```
+```{r recast_metrics, echo=FALSE}
+# Metric/Value summary; close_sts / candidate_sts shown under their JSON field names
+if (recast_has_summary) {
+  recast_df <- data.frame(
+    Metric = c("Sequence type (ST)", "Match type", "QC", "Min coverage", "Mean coverage"),
+    Value = c(
+      as.character(if (is.null(recast_summary$st)) "" else recast_summary$st),
+      as.character(if (is.null(recast_summary$match_type)) "" else recast_summary$match_type),
+      as.character(if (is.null(recast_summary$qc)) "" else recast_summary$qc),
+      as.character(if (is.null(recast_summary$min_coverage)) "" else recast_summary$min_coverage),
+      as.character(if (is.null(recast_summary$mean_coverage)) "" else recast_summary$mean_coverage)
+    ),
+    stringsAsFactors = FALSE
+  )
+  for (sts_field in c("close_sts", "candidate_sts")) {
+    sts_val <- recast_summary[[sts_field]]
+    if (!is.null(sts_val) && nzchar(as.character(sts_val))) {
+      recast_df <- rbind(
+        recast_df,
+        data.frame(Metric = sts_field, Value = as.character(sts_val), stringsAsFactors = FALSE)
+      )
+    }
+  }
+  knitr::kable(recast_df, format = "html", col.names = c("Metric", "Value"))
+} else {
+  cat("RECAST (read-based MLST) was not run or produced no results for this sample.")
+}
+```
+```{r recast_profile, echo=FALSE}
+# Allele profile for the reported ST (locus order as in JSON / schema)
+if (recast_has_summary) {
+  allele_names <- setdiff(names(recast_summary), recast_meta_keys)
+  if (length(allele_names) > 0L) {
+    dtx <- data.frame(
+      sequence_type = as.character(if (is.null(recast_summary$st)) "" else recast_summary$st),
+      stringsAsFactors = FALSE
+    )
+    for (allele in allele_names) {
+      val <- recast_summary[[allele]]
+      dtx[[allele]] <- as.character(if (is.null(val)) "" else val)
+    }
+    dt_table(dtx)
+  }
+}
+```
+
+```{r recast_footer, echo=FALSE, results='asis'}
+if (recast_has_summary) {
+  cat(paste0(
+    "<p>RECAST performs read-based MLST typing; results are also available ",
+    "in the <code>recast/</code> output folder (JSON and CSV).</p>\n"
+  ))
+}
+```
+
+```{r}
+# Analysis specific titles
+# Must be kept in a separate block, otherwise it doesn't print
+if(length(results_json$results$ectyper$data) > 0 ) {
+  HTML(paste("<h5>Species specific analysis</h5>","<h6>ECTyper</h6>"))
+}
+
+if(length(results_json$results$seqsero2$data) > 0 ) {
+  HTML(paste("<h5>Species specific analysis</h5>", "<h6>SeqSero2</h6>"))
+}
+
+if(length(results_json$results$spatyper$data) > 0 ) {
+  HTML(paste("<h5>Species specific analysis</h5>", "<h6>Spatype</h6>"))
+}
+
+if(length(results_json$results$legsta$data) > 0 ) {
+  HTML(paste("<h5>Species specific analysis</h5>", "<h6>Legsta</h6>"))
+}
+
+if(length(results_json$results$mykrobe$data) > 0 ) {
+  HTML(paste("<h5>Species specific analysis</h5>", "<h6>Mykrobe</h6>"))
+}
+```
+
+```{r}
+# Analysis specific prints
+
+# E.coli - ECTyper
+# Name, O-Type, H-Type, Serotype, AlleleKeys, GeneIdentities , GeneCoverages 
+if(length(results_json$results$ectyper$data) > 0 ) {
+  dtx <- results_json$results$ectyper$data
+  dtx <- dtx[c("O-type", "H-type", "Serotype", "AlleleKeys", "GeneIdentities(%)", "GeneCoverages(%)")]
+  dt_table(dtx)
+}
+
+# Salmonella Seqsero2
+# Sample name	Output directory	Input files	O antigen prediction	H1 antigen prediction(fliC)	
+# H2 antigen prediction(fljB)	Predicted identification	
+# Predicted antigenic profile	Predicted serotype	Note
+if(length(results_json$results$seqsero2$data) > 0 ) {
+  dtx <- results_json$results$seqsero2$data
+
+  #remove unnecesary columns
+  dtx[["Sample name"]] <- NULL
+  dtx[["Output directory"]] <- NULL
+  dtx[["Input files"]] <- NULL
+  
+  dt_table(dtx, centered=T)
+}
+
+# S. aureus Spatype
+if(length(results_json$results$spatyper$data) > 0 ) {
+  dtx <- results_json$results$spatyper$data
+
+  dt_table(dtx, centered=T)
+}
+
+# Legionella Legsta
+if(length(results_json$results$legsta$data) > 0 ) {
+  dtx <- results_json$results$legsta$data
+
+  dt_table(dtx, centered=T)
+}
+```
+
+```{r}
+# TB Mykrobe
+if(length(results_json$results$mykrobe$data) > 0 ) {
+  dtx <- results_json$results$mykrobe$data
+  tags$div(
+    tags$p(HTML(paste("<b>Species: </b>", dtx$species))),
+    tags$p(HTML(paste("<b>Phylo group: </b>", dtx$phylo_group)))
+  )
+} 
+```
+
+```{r}
+# TB Mykrobe
+if(length(results_json$results$mykrobe$data) > 0 ) {
+
+  dtx$species <- NULL
+  dtx$phylo_group <- NULL
+  dtx$sample <- NULL
+  dtx$mykrobe_version <- NULL
+  dtx$probe_sets <- NULL
+  # table is too long, split it
+  dt_table(dtx[,1:6], centered=T)
+} 
+```
+
+```{r}
+# second half of mykrobe table
+if(length(results_json$results$mykrobe$data) > 0 ) {
+  dt_table(dtx[,7:ncol(dtx)], centered=T)
+}
+```
+
+```{r}
+# in case of two or more analysis per specific agent, we add another chunk for the title and
+# another one for the content
+if(length(results_json$results$tbprofiler$data) > 0 ) {
+  HTML(paste("<h6>TBProfiler</h6>"))
+}
+```
+
+```{r}
+# TB TBProfiler
+if(length(results_json$results$tbprofiler$data) > 0 ) {
+  tbp_data <- results_json$results$tbprofiler$data
+  tags$div(
+    tags$p(HTML(paste("<b>Main lineage: </b>", tbp_data$main_lin))),
+    tags$p( HTML(paste("<b>Sub lineage: </b>", tbp_data$sublin)))
+  )
+}
+```
+
+```{r}
+if(length(results_json$results$tbprofiler$data) > 0 ) {
+  dtx <- tbp_data$lineage
+  dt_table(dtx, centered=T)
+}
+```
+
+```{r}
+# in case of two or more analysis per specific agent, we add another chunk for the title and
+# another one for the content
+if(length(results_json$results$sccmec$data) > 0 ) {
+  HTML(paste("<h6>Sccmec</h6>"))
+}
+```
+
+```{r}
+# S. aureus Sccmec
+if(length(results_json$results$sccmec$data) > 0 ) {
+  dtx <- results_json$results$sccmec$data
+  
+  dt_table(dtx, centered=T)
+}
+```
+
+##### Contamination
+<br>
+<iframe src="www/krona.html" height="900px" width="900px" title="Kraken2 Krona"></iframe>
+
+<p>Analysis performed with Kraken2.</p>
+
+
+#### Plasmids
+```{r}
+platon_data <- results_json$results$platon$data[0]
+if(length(platon_data) > 0 ) {
+  
+  plasmids <- tibble()
+  
+  #plamids <- platon_data %>%
+  #  tibble()  %>% 
+  #       mutate(contig_id = stringr::str_extract(contig, "NODE_[:digit:]+"))
+  
+  #plasmids$plasmid_id <- plasmids$id
+  #plasmids$plasmid_length <- plasmids$length
+      
+
+  for(contig in platon_data) {
+    #print(contig)
+    message(contig)
+    if(length(contig[["plasmid_hits"]]) >= 0) {
+      message(contig[["plasmid_hits"]])
+      contig_df <- contig[["plasmid_hits"]] %>% 
+        # select(
+        #   contig_id, start = contig_start, end = contig_end, plasmid_start, plasmid_end, plasmid_id, plasmid_length, coverage, identity
+        # )  
+         tibble() %>% 
+         mutate(contig_id = stringr::str_extract(contig$id, "NODE_[:digit:]+"))  
+
+      plasmids <- plasmids %>% 
+        bind_rows(contig_df)
+      #plasmids$plasmid_id <- plasmids[[contig]]$id
+      #plasmids$plasmid_length <- plasmids[[contig]]$length
+      
+    }
+  }
+  
+
+  if(nrow(plasmids) > 0) {
+    plasmids$coverage <- round(plasmids$coverage, 4)
+    plasmids$identity <- round(plasmids$identity, 4)
+    
+    plasmids <- plasmids %>%
+      select(
+        contig_id, start = contig_start, end = contig_end, plasmid_start, plasmid_end, plasmid, coverage, identity
+      )
+    
+    plasmids$plasmid_id <- plasmids$plasmid$id
+    plasmids$plasmid_length <- plasmids$plasmid$length
+    plasmids$plasmid <- NULL
+    
+    
+    dt_table(plasmids)
+  } else {
+    tribble(
+      ~'contig_id', ~'start', ~'end', ~'plasmid_start', ~'plasmid_end', ~'plasmid_id', ~'plasmid_length', ~'coverage', ~'identity'
+    )  %>% 
+      dt_table()
+  }
+
+} else if(length(platon_data) == 0 ) {
+  tribble(
+    ~'contig_id', ~'start', ~'end', ~'plasmid_start', ~'plasmid_end', ~'plasmid_id', ~'plasmid_length', ~'coverage', ~'identity'
+  )  %>% 
+    dt_table()
+
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "Platon analysis failed"), 
+    "</h2>"
+  ))
+}
+```
+
+<p>Analysis performed with Platon.</p>
+
+#### Antimicrobial resistance
+##### Detected AMR genes
+```{r}
+if(length(results_json$results$amrfinder$data) > 0 ) {
+  amrdata <- results_json$results$amrfinder$data %>%
+    select(
+        Class, 
+        'Gene symbol',
+        Similarity = '% Identity to reference sequence', 
+        Length = 'Target length',
+        'CDS covered' = '% Coverage of reference sequence', 
+        Method, 
+        'Contig id'
+    ) %>% 
+    #group_by(Class) %>%
+    # sort('Gene symbol') %>%
+    arrange(Class, `Gene symbol`)
+} else {
+  amrdata <- tribble(
+    ~Class, 
+    ~'Gene symbol',
+    ~Similarity, 
+    ~Length,
+    ~'CDS covered', 
+    ~Method, 
+    ~'Contig id'
+  )
+}
+
+if(length(results_json$results$amrfinder$data) > 0 ) {
+
+  DT::datatable(
+    amrdata, 
+    class = dt_class,
+    rownames = FALSE, 
+    extensions = "RowGroup", 
+    options = list(
+      rowGroup = list(dataSrc=c(0)),
+      #order = list(list(0, 'asc'), list(1, 'asc')),
+      columnDefs = list(
+        list(
+          visible=FALSE, 
+          targets=c(0)
+        ), 
+        list(
+          orderable=FALSE, 
+          targets=0:(ncol(amrdata)-1)
+        )
+      )
+    )
+  )
+
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "AMRFinderPlus analysis failed"), 
+    "</h2>"
+  ))
+}
+```
+
+<p>Analysis performed with AMRFinderPlus.</p>
+
+#### Tool information
+```{r, results='asis'}
+results_list <- results_json$results
+tool_tbl <- tribble(
+  ~tool, ~version,
+  "Kraken2", ifelse(
+    length(results_list$kraken2$version) > 0,
+    add_space(results_list$kraken2$version), 
+    add_space("Kraken2 analysis failed.")
+  ),
+  "QUAST", add_space(results_list$quast$version),
+  "BUSCO", add_space(results_list$busco$version), 
+  'Bakta', ifelse(length(results_list$bakta$version[1]) > 0, 
+                        add_space(results_list$bakta$version[1]),
+                        add_space("Bakta analysis failed.")), 
+  'Bakta_DB', ifelse(length(results_list$bakta$version[2]) > 0, 
+                        add_space(results_list$bakta$version[2]),
+                        add_space("Bakta analysis failed.")),
+  "ReferenceSeeker", add_space(results_list$referenceseeker$version), 
+  'MSLTcheck', ifelse(length(results_list$mlst$version) > 0, 
+                      add_space(results_list$mlst$version),
+                      add_space("MSLT analysis failed.")), 
+  'AMRFinderPlus', ifelse(length(results_list$amrfinder$version) > 0, 
+                          add_space(results_list$amrfinder$version),
+                          add_space("AMRFinderPlus analysis failed.")), 
+  'Platon', ifelse(length(results_list$platon$version) > 0, 
+                          add_space(results_list$platon$version),
+                          add_space("Platon analysis failed."))
+
+)
+
+# optional versions
+if(length(results_list$fastp$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="fastp", version=add_space(results_list$fastp$version))
+}
+
+if(length(results_list$spades$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="Spades", version=add_space(results_list$spades$version))
+}
+
+if(length(results_list$krona$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="krona", version=add_space(results_list$krona$version))
+}
+
+if(length(results_list$fastplong$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="fastplong", version=add_space(results_list$fastplong$version))
+}
+
+if(length(results_list$hostile$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="hostile", version=add_space(results_list$hostile$version))
+}
+
+if(length(results_list$medaka$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="medaka", version=add_space(results_list$medaka$version))
+}
+
+if(length(results_list$samtools$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="Samtools", version=add_space(results_list$samtools$version))
+}
+
+if(length(results_list$flye$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="flye", version=add_space(results_list$flye$version))
+}
+
+if(length(results_list$unicycler$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="unicycler", version=add_space(results_list$unicycler$version))
+}
+
+if(length(results_list$ntcard$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="ntcard", version=add_space(results_list$ntcard$version))
+}
+
+# species specific
+# ectyper
+if(length(results_list$ectyper$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="ECtyper", version=add_space(results_list$ectyper$version))
+}
+
+if(length(results_list$seqsero2$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="SeqSero2", version=add_space(results_list$seqsero2$version))
+}
+
+if(length(results_list$spatyper$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="spaTyper", version=add_space(results_list$spatyper$version))
+}
+
+if(length(results_list$sccmec$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="Sccmec", version=add_space(results_list$sccmec$version))
+}
+
+if(length(results_list$legsta$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="Legsta", version=add_space(results_list$legsta$version))
+}
+
+if(length(results_list$mykrobe$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="Mykrobe", version=add_space(results_list$mykrobe$version))
+}
+
+if(length(results_list$tbprofiler$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="TBProfiler", version=add_space(results_list$tbprofiler$version))
+}
+
+if(!is.null(results_list$recast) && length(results_list$recast$version) > 0) {
+  tool_tbl <- tool_tbl %>% 
+  add_row(tool="RECAST", version=add_space(results_list$recast$version))
+}
+
+knitr::kable(tool_tbl, escape = FALSE)
+```

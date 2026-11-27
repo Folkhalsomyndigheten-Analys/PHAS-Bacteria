@@ -1,0 +1,2 @@
+id,long_reads
+test_nanopore,s3://path_to/test_long_reads.fastq.gz

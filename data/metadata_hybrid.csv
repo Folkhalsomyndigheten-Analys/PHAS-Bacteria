@@ -1,0 +1,2 @@
+id,forward,reverse,long_reads
+test_hybrid,s3://path_to/test_reads_R1.fastq.gz,s3://path_to/test_reads_R2.fastq.gz,s3://path_to/test_reads.fastq.gz

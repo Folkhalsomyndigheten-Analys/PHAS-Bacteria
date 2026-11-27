@@ -1,0 +1,2 @@
+id,reads
+test_ion,s3://path_to/test_reads_se.fastq.gz
